@@ -1,5 +1,8 @@
 # Agent Blackbox
 
+[![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/hisekkenlabs)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](LICENSE)
+
 Zero-dependency Python runtime guard that stops runaway AI agent spend, blocks unsafe tool calls, repairs malformed JSON locally at 0 extra tokens, and records an offline visual replay of every **dollar** and **token / quota turn** spent and saved.
 
 - **Python 3.10+ stdlib only** — no third-party packages, no telemetry, no cloud lock-in.
