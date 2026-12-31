@@ -20,6 +20,7 @@ from .mcp_canaries import (
     run_canary_healthcheck,
 )
 from .memory_shield import DualBloom192B, MemoryDecision, MemoryShield
+from .pipe_guard import PipeGuardResult, run_guarded_subprocess
 from .spinal_reflex import ReflexConfig, ReflexDecision, SpinalReflex
 from .watchdog import BudgetExceededError, LoopDetectedError
 
@@ -42,6 +43,7 @@ __all__ = [
     "LoopDetectedError",
     "MemoryDecision",
     "MemoryShield",
+    "PipeGuardResult",
     "ReductionResult",
     "ReflexConfig",
     "ReflexDecision",
@@ -55,6 +57,7 @@ __all__ = [
     "reduce_text",
     "render_cinema_mp4",
     "run_canary_healthcheck",
+    "run_guarded_subprocess",
     "synthesize_cinema_audio",
 ]
 
