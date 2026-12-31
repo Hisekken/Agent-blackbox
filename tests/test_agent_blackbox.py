@@ -575,7 +575,7 @@ class TestAgentBlackboxIntegration(unittest.TestCase):
             self.assertNotIn("sk-demo0123456789abcdef", dash_path.read_text(encoding="utf-8"))
 
     def test_version_and_token_quota_estimation_and_overrides(self) -> None:
-        self.assertEqual(agent_blackbox.__version__, "0.4.0")
+        self.assertEqual(agent_blackbox.__version__, "0.5.0")
         bb = AgentBlackbox(
             BlackboxConfig(
                 log_path=None,

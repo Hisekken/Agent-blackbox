@@ -10,6 +10,7 @@ from .cinema_export import (
 from .core import AgentBlackbox, BlackboxConfig, TurnVerdict
 from .ddmin_reducer import DeltaDebugger, ReductionResult, reduce_lines, reduce_text
 from .firewall import ToolBlockedError
+from .local_router import EndpointConfig, LocalFirstRouter, RouteResult
 from .mcp_canaries import (
     CanaryReport,
     CanaryResult,
@@ -32,12 +33,15 @@ __all__ = [
     "CinemaTimeline",
     "DeltaDebugger",
     "DualBloom192B",
+    "EndpointConfig",
+    "LocalFirstRouter",
     "LoopDetectedError",
     "MemoryDecision",
     "MemoryShield",
     "ReductionResult",
     "ReflexConfig",
     "ReflexDecision",
+    "RouteResult",
     "SpinalReflex",
     "ToolBlockedError",
     "TurnVerdict",
@@ -50,4 +54,4 @@ __all__ = [
     "synthesize_cinema_audio",
 ]
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
