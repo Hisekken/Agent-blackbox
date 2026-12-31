@@ -4,7 +4,8 @@ Zero-dependency Python runtime guard that stops runaway AI agent spend, blocks u
 
 - **Python 3.10+ stdlib only** — no third-party packages, no telemetry, no cloud lock-in.
 - **Built for both billing models** — tracks **USD Saved** for pay-as-you-go APIs and **Tokens / Quota Turns Saved** for fixed-quota monthly subscriptions.
-- **Sub-millisecond enforcement** — deterministic firewall, loop breaker, and hard USD ceiling.
+- **Sub-millisecond enforcement** — deterministic firewall, loop breaker, 2 ms spinal reflex arc, 15-canary integrity suite, and hard USD ceiling.
+- **Zero-token failure reduction** — built-in deterministic delta-debugging (`ddmin`) shrinks failing payloads and tracebacks to minimal reproducers before any fallback model is called.
 - **Audit-ready session replay** — writes `blackbox.jsonl` and exports a standalone offline `dashboard.html` (Obsidian / Amber / Red theme, zero CDNs) with side-by-side USD and Token/Quota scoreboards.
 
 ## Two Billing Models Covered
@@ -76,9 +77,18 @@ bb.export_dashboard("dashboard.html")
 
 Set `raise_on_block=False` if you prefer `TurnVerdict(allowed=False, ...)` instead of `ToolBlockedError`, `LoopDetectedError`, or `BudgetExceededError`.
 
-## Run the Built-In Demo
+## What's New in v0.3.0
+
+Three zero-dependency CPU modules integrate cleanly on top of v0.2.0 with full backward compatibility:
+
+1. **Spinal Reflex & Watchdog (`agent_blackbox/spinal_reflex.py`)** — detects repeated errors on `2x` consecutive occurrences within a `2 ms` reflex budget (plus a `280 ms` watchdog escalation timer) and deterministically emits `REPAIR_JSON`, `ESCALATE_FALLBACK`, or `HALT_LOOP` so small local agents do not burn context turns retrying dead ends.
+2. **Delta-Debugging Minimal Reproducer (`agent_blackbox/ddmin_reducer.py`)** — deterministic Zeller & Hildebrandt `ddmin` reducer that compresses failing payloads or tracebacks to a 1-minimal subset (target `<= 5` lines when possible) using `0` LLM tokens, strict iteration/timeout caps, and built-in token-savings estimation (~90–95% fewer tokens sent to fallback models).
+3. **15-Canary Healthcheck (`agent_blackbox/mcp_canaries.py`)** — runs `13` adversarial boundary/schema/injection probes and `2` benign control guards in `< 1 ms` at boot or tool reload to verify firewall policy, secret redaction, and schema strictness before any agent spends a single token.
+
+## Run the Built-In Demo or Canary Check
 
 ```bash
+python -m agent_blackbox --canaries
 python -m agent_blackbox --demo --out ./demo_out
 ```
 
@@ -89,6 +99,9 @@ The demo simulates:
 - Blocked denied shell tool (`rm -rf`)
 - Truncated, markdown-fenced JSON repaired locally at 0 extra tokens
 - Identical-call retry storm killed on the 3rd attempt (saves estimated loop tokens and 1 quota turn)
+- 15-canary integrity healthcheck (`13` probes + `2` benign guards) in `< 1 ms`
+- Sub-2 ms spinal reflex decisions (`REPAIR_JSON` and `2x` repeated error → `ESCALATE_FALLBACK`)
+- Deterministic `ddmin` traceback reduction from 39 lines down to 2 minimal lines (`0` LLM tokens)
 
 It writes `./demo_out/blackbox.jsonl` and `./demo_out/dashboard.html` showing both **USD Saved** and **Tokens / Quota Turns Saved** side by side with a USD/Tokens chart toggle.
 
@@ -99,8 +112,11 @@ It writes `./demo_out/blackbox.jsonl` and `./demo_out/dashboard.html` showing bo
 | `agent_blackbox/firewall.py` | Allowlist/denylist tool policy, shell/traversal/injection blocking, secret detection & redaction |
 | `agent_blackbox/shield.py` | Zero-token JSON repair (fences, preamble, trailing commas, EOF truncation), strict `NaN`/`Infinity` rejection, schema subset validation |
 | `agent_blackbox/watchdog.py` | Sliding-window identical-call & ping-pong loop breaker, consecutive-failure breaker, hard USD session budget cap |
+| `agent_blackbox/spinal_reflex.py` | Fast-path error signature tracker (`2x` repeat / `2 ms` budget / `280 ms` watchdog) returning `ALLOW`, `REPAIR_JSON`, `ESCALATE_FALLBACK`, or `HALT_LOOP` |
+| `agent_blackbox/ddmin_reducer.py` | Deterministic `ddmin` minimal reproducer with iteration/timeout caps and token-savings estimator (`0` LLM tokens) |
+| `agent_blackbox/mcp_canaries.py` | Sub-millisecond boot/reload healthcheck (`13` adversarial probes + `2` benign control guards) verifying enforcement & redaction |
 | `agent_blackbox/recorder.py` | Thread-safe JSONL recorder, USD + token/quota accounting, standalone XSS-safe offline HTML replay dashboard |
-| `agent_blackbox/core.py` | `AgentBlackbox` facade, `BlackboxConfig`, `TurnVerdict`, and `demo()` runner |
+| `agent_blackbox/core.py` | `AgentBlackbox` facade, `BlackboxConfig`, `TurnVerdict`, `--canaries` CLI, and `demo()` runner |
 
 ## Security Notes
 

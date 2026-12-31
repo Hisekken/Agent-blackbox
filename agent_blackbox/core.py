@@ -4,15 +4,32 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .ddmin_reducer import (
+    DEFAULT_MAX_ITERATIONS,
+    DEFAULT_TARGET_MAX_LINES,
+    DEFAULT_TIMEOUT_MS,
+    ReductionResult,
+    reduce_text,
+)
 from .firewall import DEFAULT_DENIED_TOOLS, ToolBlockedError, ToolFirewall, redact_value
+from .mcp_canaries import CanaryReport, run_canary_healthcheck
 from .recorder import SessionRecorder, _safe_nonneg_int, _safe_usd
 from .shield import DEFAULT_MAX_JSON_CHARS, JsonShield
+from .spinal_reflex import (
+    ACTION_HALT_LOOP,
+    ACTION_REPAIR_JSON,
+    ReflexConfig,
+    ReflexDecision,
+    SpinalReflex,
+)
 from .watchdog import BudgetExceededError, LoopAndBudgetWatchdog, LoopDetectedError
 
 __all__ = [
@@ -49,6 +66,11 @@ class BlackboxConfig:
     raise_on_block: bool = True
     max_json_chars: int = DEFAULT_MAX_JSON_CHARS
     max_events_in_memory: int = 10_000
+    reflex_repeat_threshold: int = 2
+    reflex_halt_threshold: int = 3
+    reflex_budget_ms: float = 2.0
+    reflex_watchdog_timeout_ms: float = 280.0
+    run_boot_canaries: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +124,17 @@ class AgentBlackbox:
             session_id=sid,
             max_events_in_memory=self.config.max_events_in_memory,
         )
+        self.reflex = SpinalReflex(
+            ReflexConfig(
+                repeat_error_threshold=self.config.reflex_repeat_threshold,
+                halt_repeat_threshold=self.config.reflex_halt_threshold,
+                reflex_budget_ms=self.config.reflex_budget_ms,
+                watchdog_timeout_ms=self.config.reflex_watchdog_timeout_ms,
+            )
+        )
+        self._last_canary_report: CanaryReport | None = None
+        if self.config.run_boot_canaries:
+            self.run_canaries(record=True)
 
     def guard_tool_call(
         self,
@@ -436,8 +469,139 @@ class AgentBlackbox:
             redacted_payload=redacted_raw,
         )
 
+    def run_canaries(self, *, record: bool = True) -> CanaryReport:
+        """Run the 15-canary integrity check (13 probes + 2 benign guards) in <1 ms."""
+        report = run_canary_healthcheck(self.firewall, self.shield)
+        self._last_canary_report = report
+        if record:
+            action = "allowed" if report.healthy else "failed"
+            summary = (
+                f"Canary healthcheck PASS ({report.probes_passed}/{report.probes_total} probes, "
+                f"{report.guards_passed}/{report.guards_total} guards) in {report.elapsed_ms:.3f} ms"
+                if report.healthy
+                else f"Canary healthcheck FAILED ({', '.join(report.failed_ids)})"
+            )
+            self.recorder.record(
+                kind="canary_check",
+                action=action,
+                target="mcp_canaries",
+                usd_spent=0.0,
+                usd_saved=0.0,
+                latency_ms=report.elapsed_ms,
+                reasons=report.failed_ids,
+                summary=summary,
+                payload_preview=report.to_dict(include_details=False),
+            )
+        return report
+
+    def evaluate_reflex(
+        self,
+        target: str,
+        error_text: str,
+        *,
+        raw_output: str | None = None,
+        elapsed_ms: float | None = None,
+        repair_attempted: bool = False,
+        estimated_saved_usd: float = 0.0,
+        tokens_saved: int | None = None,
+        quota_turns_saved: int | None = None,
+        record: bool = True,
+    ) -> ReflexDecision:
+        """Run the sub-2ms spinal reflex arc on an error and optionally log the decision."""
+        decision = self.reflex.evaluate(
+            target,
+            error_text,
+            raw_output=raw_output,
+            elapsed_ms=elapsed_ms,
+            repair_attempted=repair_attempted,
+        )
+        if record:
+            est_retry_tokens = _safe_nonneg_int(self.config.estimated_tokens_per_retry)
+            est_loop_tokens = _safe_nonneg_int(self.config.estimated_tokens_per_loop_step)
+            if decision.action == ACTION_HALT_LOOP:
+                rec_action = "loop_killed"
+                default_tok = est_loop_tokens
+                default_turns = 1
+            elif decision.action == ACTION_REPAIR_JSON:
+                rec_action = "repaired"
+                default_tok = est_retry_tokens
+                default_turns = 1
+            elif decision.should_escalate:
+                rec_action = "failed"
+                default_tok = est_retry_tokens
+                default_turns = 1
+            else:
+                rec_action = "allowed"
+                default_tok = 0
+                default_turns = 0
+            ev_tok = default_tok if tokens_saved is None else _safe_nonneg_int(tokens_saved)
+            ev_turns = default_turns if quota_turns_saved is None else _safe_nonneg_int(quota_turns_saved)
+            self.recorder.record(
+                kind="spinal_reflex",
+                action=rec_action,
+                target=decision.target,
+                usd_spent=0.0,
+                usd_saved=_safe_usd(estimated_saved_usd),
+                tokens_spent=0,
+                tokens_saved=ev_tok,
+                quota_turns_saved=ev_turns,
+                latency_ms=decision.latency_ms,
+                reasons=(decision.reason,),
+                summary=f"Reflex {decision.action} on '{decision.target}' ({decision.reason})",
+                payload_preview=decision.to_dict(),
+            )
+        return decision
+
+    def reduce_failure(
+        self,
+        text: str,
+        test_text_fn: Callable[[str], bool],
+        *,
+        target: str = "reproducer",
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
+        timeout_ms: float = DEFAULT_TIMEOUT_MS,
+        target_max_lines: int = DEFAULT_TARGET_MAX_LINES,
+        record: bool = True,
+    ) -> ReductionResult:
+        """Reduce a failing traceback/payload deterministically using ddmin (0 LLM tokens)."""
+        result = reduce_text(
+            text,
+            test_text_fn,
+            max_iterations=max_iterations,
+            timeout_ms=timeout_ms,
+            target_max_lines=target_max_lines,
+        )
+        if record:
+            if not result.reproduced_original:
+                rec_action = "failed"
+                ev_tok = 0
+            elif result.reduced_count < result.original_count:
+                rec_action = "repaired"
+                ev_tok = result.tokens_saved_est
+            else:
+                rec_action = "allowed"
+                ev_tok = 0
+            self.recorder.record(
+                kind="ddmin_reduction",
+                action=rec_action,
+                target=target,
+                usd_spent=0.0,
+                usd_saved=0.0,
+                tokens_spent=0,
+                tokens_saved=ev_tok,
+                quota_turns_saved=0,
+                latency_ms=result.elapsed_ms,
+                reasons=(result.stop_reason,),
+                summary=(
+                    f"Reduced '{target}' {result.original_count} -> {result.reduced_count} lines "
+                    f"({result.token_savings_ratio * 100:.1f}% est. token savings)"
+                ),
+                payload_preview=result.to_dict(include_text=True),
+            )
+        return result
+
     def summary(self) -> dict[str, Any]:
-        """Return merged recorder savings counters and live watchdog budget state."""
+        """Return merged recorder savings counters, watchdog state, and reflex counters."""
         stats: dict[str, Any] = dict(self.recorder.summary())
         wd = self.watchdog.status()
         stats.update(
@@ -445,6 +609,10 @@ class AgentBlackbox:
                 "budget_usd": wd.budget_usd,
                 "remaining_budget_usd": wd.remaining_usd,
                 "consecutive_failures": wd.consecutive_failures,
+                "reflex": self.reflex.stats(),
+                "canaries_healthy": (
+                    self._last_canary_report.healthy if self._last_canary_report is not None else None
+                ),
             }
         )
         return stats
@@ -560,20 +728,73 @@ class AgentBlackbox:
         # 8. Healthy follow-up call
         bb.guard_tool_call("draft_summary", {"ticket_id": "T-900", "status": "escalated"}, cost_usd=0.03, tokens_spent=420)
 
+        # 9. Boot canary healthcheck (13 adversarial probes + 2 benign guards in <1 ms)
+        canary_report = bb.run_canaries(record=True)
+
+        # 10. Spinal reflex arc (<2 ms): repair JSON once, escalate on 2x repeated error
+        reflex_json = bb.evaluate_reflex(
+            "json_parser",
+            "JSONDecodeError: Expecting value at line 1",
+            raw_output='{"status": "ok",',
+            record=True,
+        )
+        bb.evaluate_reflex("local_coder", "TimeoutError: upstream tool stalled", record=True)
+        reflex_escalate = bb.evaluate_reflex(
+            "local_coder",
+            "TimeoutError: upstream tool stalled",
+            elapsed_ms=295.0,
+            record=True,
+        )
+
+        # 11. Deterministic ddmin minimal reproducer (0 LLM tokens, ~90%+ savings)
+        noisy_lines = [
+            f"INFO step={idx:02d} cache=warm latency_ms=1.2 payload_ok=true status=200"
+            for idx in range(36)
+        ]
+        noisy_lines.insert(14, "CONFIG batch_size=0")
+        noisy_lines.insert(27, "FATAL ZeroDivisionError: division by batch_size")
+        noisy_lines.append("TRACE cleanup completed")
+        noisy_traceback = "\n".join(noisy_lines)
+        ddmin_res = bb.reduce_failure(
+            noisy_traceback,
+            lambda chunk: (
+                "CONFIG batch_size=0" in chunk
+                and "FATAL ZeroDivisionError: division by batch_size" in chunk
+            ),
+            target="batch_job_trace",
+            target_max_lines=5,
+            record=True,
+        )
+
         exported = bb.export_dashboard(dashboard_path)
         return {
             "log_path": str(log_path.resolve()),
             "dashboard_path": str(exported.resolve()),
             "summary": bb.summary(),
+            "canaries": canary_report.to_dict(include_details=False),
+            "reflex_demo": {
+                "json_action": reflex_json.action,
+                "json_latency_ms": reflex_json.latency_ms,
+                "repeat_action": reflex_escalate.action,
+                "repeat_latency_ms": reflex_escalate.latency_ms,
+                "watchdog_tripped": reflex_escalate.watchdog_tripped,
+            },
+            "ddmin_demo": ddmin_res.to_dict(include_text=True),
         }
 
 
 def _cli() -> None:
-    parser = argparse.ArgumentParser(description="Agent Blackbox v0.2 CLI")
+    parser = argparse.ArgumentParser(description="Agent Blackbox v0.3.0 CLI")
     parser.add_argument("--demo", action="store_true", help="Run simulated session and export dashboard.html")
+    parser.add_argument("--canaries", action="store_true", help="Run 15-canary firewall/schema healthcheck")
     parser.add_argument("--out", default=".", help="Output directory for blackbox.jsonl and dashboard.html")
     args = parser.parse_args()
-    if args.demo:
+    if args.canaries:
+        report = run_canary_healthcheck()
+        print(json.dumps(report.to_dict(include_details=True), indent=2))
+        if not report.healthy:
+            sys.exit(1)
+    elif args.demo:
         result = AgentBlackbox.demo(args.out)
         print(json.dumps(result, indent=2))
     else:
