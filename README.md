@@ -146,6 +146,11 @@ python -B -W error -m py_compile agent_blackbox/*.py tests/*.py
 python -B -W error -m unittest discover -s tests -v
 ```
 
+## Related Local AI Tools (HISEKKEN Labs)
+
+- **[MCP Firewall](https://github.com/Hisekken/mcp-firewall)** — Local security layer that blocks dangerous tool calls and secret leaks before MCP agents execute them.
+- **[Schema Shield](https://github.com/Hisekken/Schema-shield)** — Lightweight deterministic JSON schema validator and repairer for LLM structured outputs.
+
 ## License
 
 MIT License — Copyright (c) 2026 HISEKKEN Labs. See [LICENSE](LICENSE).
