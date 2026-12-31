@@ -77,6 +77,13 @@ bb.export_dashboard("dashboard.html")
 
 Set `raise_on_block=False` if you prefer `TurnVerdict(allowed=False, ...)` instead of `ToolBlockedError`, `LoopDetectedError`, or `BudgetExceededError`.
 
+## What's New in v0.4.0
+
+Two zero-dependency CPU modules build on top of v0.3.0 with full backward compatibility:
+
+1. **Memory Poisoning & Revocation Shield (`agent_blackbox/memory_shield.py`)** — protects agent memory writes using a fixed **`192-byte` Dual-Bloom filter** (`96 B` active + `96 B` tombstone/revoked, deterministic BLAKE2b + SHA-256 double hashing, compact `to_bytes()`/`from_bytes()` serialization) paired with a **Source-Trust Gate** (`trusted`, `user`, `untrusted_tool`, `external_web`). Revoked keys are blocked permanently, fake system tags / instruction overrides / secrets are rejected (with secret redaction before logging), and latency stays sub-millisecond.
+2. **Modular CPU Cinema Exporter (`agent_blackbox/cinema_export.py`)** — turns any `blackbox.jsonl` replay into a crisp `1080x1080` `24 fps` Obsidian / Amber / Red MP4 (`~10s`) with a synthesized **48 kHz stereo soundtrack** (100% Python stdlib `wave`/`array`/`math`), tension curve, rolling USD/Token scoreboards, and an exact **`0.50 s` surgical silence cut** right before the final sub-bass drop. Uses `ffmpeg` via a safe argument list only when `--cinema` is invoked.
+
 ## What's New in v0.3.0
 
 Three zero-dependency CPU modules integrate cleanly on top of v0.2.0 with full backward compatibility:
@@ -85,11 +92,12 @@ Three zero-dependency CPU modules integrate cleanly on top of v0.2.0 with full b
 2. **Delta-Debugging Minimal Reproducer (`agent_blackbox/ddmin_reducer.py`)** — deterministic Zeller & Hildebrandt `ddmin` reducer that compresses failing payloads or tracebacks to a 1-minimal subset (target `<= 5` lines when possible) using `0` LLM tokens, strict iteration/timeout caps, and built-in token-savings estimation (~90–95% fewer tokens sent to fallback models).
 3. **15-Canary Healthcheck (`agent_blackbox/mcp_canaries.py`)** — runs `13` adversarial boundary/schema/injection probes and `2` benign control guards in `< 1 ms` at boot or tool reload to verify firewall policy, secret redaction, and schema strictness before any agent spends a single token.
 
-## Run the Built-In Demo or Canary Check
+## Run the Built-In Demo, Canary Check, or Cinema Replay
 
 ```bash
 python -m agent_blackbox --canaries
 python -m agent_blackbox --demo --out ./demo_out
+python -m agent_blackbox --cinema --input ./demo_out/blackbox.jsonl --out ./demo_out/blackbox_cinema.mp4
 ```
 
 The demo simulates:
@@ -102,8 +110,9 @@ The demo simulates:
 - 15-canary integrity healthcheck (`13` probes + `2` benign guards) in `< 1 ms`
 - Sub-2 ms spinal reflex decisions (`REPAIR_JSON` and `2x` repeated error → `ESCALATE_FALLBACK`)
 - Deterministic `ddmin` traceback reduction from 39 lines down to 2 minimal lines (`0` LLM tokens)
+- Memory shield (`Dual-Bloom 192 B`): revoked-key block, poisoned `<|system|>` override + secret redaction, and `external_web` persistence block
 
-It writes `./demo_out/blackbox.jsonl` and `./demo_out/dashboard.html` showing both **USD Saved** and **Tokens / Quota Turns Saved** side by side with a USD/Tokens chart toggle.
+It writes `./demo_out/blackbox.jsonl` and `./demo_out/dashboard.html` showing both **USD Saved** and **Tokens / Quota Turns Saved** side by side with a USD/Tokens chart toggle. Passing `--cinema` renders `./demo_out/blackbox_cinema.mp4` (`1080x1080`, `24 fps`, `48 kHz` stereo AAC).
 
 ## Package Layout
 
@@ -115,8 +124,10 @@ It writes `./demo_out/blackbox.jsonl` and `./demo_out/dashboard.html` showing bo
 | `agent_blackbox/spinal_reflex.py` | Fast-path error signature tracker (`2x` repeat / `2 ms` budget / `280 ms` watchdog) returning `ALLOW`, `REPAIR_JSON`, `ESCALATE_FALLBACK`, or `HALT_LOOP` |
 | `agent_blackbox/ddmin_reducer.py` | Deterministic `ddmin` minimal reproducer with iteration/timeout caps and token-savings estimator (`0` LLM tokens) |
 | `agent_blackbox/mcp_canaries.py` | Sub-millisecond boot/reload healthcheck (`13` adversarial probes + `2` benign control guards) verifying enforcement & redaction |
+| `agent_blackbox/memory_shield.py` | Fixed 192-byte Dual-Bloom revocation filter (`96 B` active + `96 B` tombstone), poisoning/secret rejection, and source-trust gate |
+| `agent_blackbox/cinema_export.py` | Modular CPU cinema exporter: tension timeline, 48 kHz stdlib stereo audio with `0.50 s` surgical silence, and `1080x1080` MP4 renderer via `ffmpeg` |
 | `agent_blackbox/recorder.py` | Thread-safe JSONL recorder, USD + token/quota accounting, standalone XSS-safe offline HTML replay dashboard |
-| `agent_blackbox/core.py` | `AgentBlackbox` facade, `BlackboxConfig`, `TurnVerdict`, `--canaries` CLI, and `demo()` runner |
+| `agent_blackbox/core.py` | `AgentBlackbox` facade, `BlackboxConfig`, `TurnVerdict`, `--canaries`/`--demo`/`--cinema` CLI, and `demo()` runner |
 
 ## Security Notes
 
