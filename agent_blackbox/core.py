@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .firewall import DEFAULT_DENIED_TOOLS, ToolBlockedError, ToolFirewall, redact_value
-from .recorder import SessionRecorder, _safe_usd
+from .recorder import SessionRecorder, _safe_nonneg_int, _safe_usd
 from .shield import DEFAULT_MAX_JSON_CHARS, JsonShield
 from .watchdog import BudgetExceededError, LoopAndBudgetWatchdog, LoopDetectedError
 
@@ -32,6 +32,9 @@ class BlackboxConfig:
     default_tool_cost_usd: float = 0.02
     default_llm_retry_cost_usd: float = 0.015
     default_blocked_savings_usd: float = 0.25
+    # Configurable heuristic estimates for monthly-quota plans when callers omit exact token counts.
+    estimated_tokens_per_retry: int = 1200
+    estimated_tokens_per_loop_step: int = 1500
     max_identical_calls: int = 3
     window_size: int = 12
     max_consecutive_failures: int = 3
@@ -61,6 +64,9 @@ class TurnVerdict:
     repairs: tuple[str, ...] = ()
     usd_spent: float = 0.0
     usd_saved: float = 0.0
+    tokens_spent: int = 0
+    tokens_saved: int = 0
+    quota_turns_saved: int = 0
     latency_ms: float = 0.0
     redacted_payload: Any = None
 
@@ -104,6 +110,9 @@ class AgentBlackbox:
         *,
         cost_usd: float | None = None,
         estimated_saved_usd: float | None = None,
+        tokens_spent: int = 0,
+        tokens_saved: int | None = None,
+        quota_turns_saved: int | None = None,
         succeeded: bool | None = None,
         raise_on_block: bool | None = None,
     ) -> TurnVerdict:
@@ -116,10 +125,15 @@ class AgentBlackbox:
             if estimated_saved_usd is None
             else _safe_usd(estimated_saved_usd)
         )
+        clean_tokens_spent = _safe_nonneg_int(tokens_spent)
+        est_retry_tokens = _safe_nonneg_int(self.config.estimated_tokens_per_retry)
+        est_loop_tokens = _safe_nonneg_int(self.config.estimated_tokens_per_loop_step)
         should_raise = self.config.raise_on_block if raise_on_block is None else bool(raise_on_block)
 
         decision = self.firewall.inspect(tool_name, raw_args)
         if not decision.allowed:
+            ev_tokens_saved = est_retry_tokens if tokens_saved is None else _safe_nonneg_int(tokens_saved)
+            ev_turns_saved = 1 if quota_turns_saved is None else _safe_nonneg_int(quota_turns_saved)
             latency_ms = round((time.perf_counter() - start) * 1000.0, 3)
             self.recorder.record(
                 kind="tool_call",
@@ -127,6 +141,9 @@ class AgentBlackbox:
                 target=decision.tool_name,
                 usd_spent=0.0,
                 usd_saved=blocked_saved,
+                tokens_spent=0,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 reasons=decision.reasons,
                 summary=f"Blocked '{decision.tool_name}' ({', '.join(decision.reasons)})",
@@ -145,6 +162,9 @@ class AgentBlackbox:
                 reasons=decision.reasons,
                 usd_spent=0.0,
                 usd_saved=round(blocked_saved, 6),
+                tokens_spent=0,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 redacted_payload=decision.redacted_args,
             )
@@ -157,6 +177,8 @@ class AgentBlackbox:
                 if estimated_saved_usd is None
                 else _safe_usd(estimated_saved_usd)
             )
+            ev_tokens_saved = est_loop_tokens if tokens_saved is None else _safe_nonneg_int(tokens_saved)
+            ev_turns_saved = 1 if quota_turns_saved is None else _safe_nonneg_int(quota_turns_saved)
             latency_ms = round((time.perf_counter() - start) * 1000.0, 3)
             self.recorder.record(
                 kind="tool_call",
@@ -164,6 +186,9 @@ class AgentBlackbox:
                 target=decision.tool_name,
                 usd_spent=0.0,
                 usd_saved=saved,
+                tokens_spent=0,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 reasons=(exc.reason,),
                 summary=f"Killed retry loop on '{decision.tool_name}' ({exc.reason})",
@@ -178,10 +203,15 @@ class AgentBlackbox:
                 reasons=(exc.reason,),
                 usd_spent=0.0,
                 usd_saved=round(saved, 6),
+                tokens_spent=0,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 redacted_payload=decision.redacted_args,
             )
         except BudgetExceededError as exc:
+            ev_tokens_saved = est_loop_tokens if tokens_saved is None else _safe_nonneg_int(tokens_saved)
+            ev_turns_saved = 1 if quota_turns_saved is None else _safe_nonneg_int(quota_turns_saved)
             latency_ms = round((time.perf_counter() - start) * 1000.0, 3)
             self.recorder.record(
                 kind="tool_call",
@@ -189,6 +219,9 @@ class AgentBlackbox:
                 target=decision.tool_name,
                 usd_spent=0.0,
                 usd_saved=exc.attempted_usd,
+                tokens_spent=0,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 reasons=("budget_exceeded",),
                 summary=f"Blocked '{decision.tool_name}' at budget cap (${exc.budget_usd:.4f})",
@@ -203,6 +236,9 @@ class AgentBlackbox:
                 reasons=("budget_exceeded",),
                 usd_spent=0.0,
                 usd_saved=round(exc.attempted_usd, 6),
+                tokens_spent=0,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 redacted_payload=decision.redacted_args,
             )
@@ -217,6 +253,9 @@ class AgentBlackbox:
             target=decision.tool_name,
             usd_spent=effective_cost,
             usd_saved=0.0,
+            tokens_spent=clean_tokens_spent,
+            tokens_saved=0,
+            quota_turns_saved=0,
             latency_ms=latency_ms,
             reasons=(),
             summary=f"Allowed '{decision.tool_name}' (risk={decision.risk_tier})",
@@ -229,6 +268,9 @@ class AgentBlackbox:
             data=raw_args,
             usd_spent=round(float(effective_cost), 6),
             usd_saved=0.0,
+            tokens_spent=clean_tokens_spent,
+            tokens_saved=0,
+            quota_turns_saved=0,
             latency_ms=latency_ms,
             redacted_payload=decision.redacted_args,
         )
@@ -258,6 +300,9 @@ class AgentBlackbox:
         label: str = "llm_output",
         cost_usd: float = 0.0,
         retry_cost_usd: float | None = None,
+        tokens_spent: int = 0,
+        tokens_saved: int | None = None,
+        quota_turns_saved: int | None = None,
         strict_keys: bool | None = None,
         raise_on_error: bool = False,
         raise_on_block: bool | None = None,
@@ -270,11 +315,15 @@ class AgentBlackbox:
             if retry_cost_usd is None
             else _safe_usd(retry_cost_usd)
         )
+        clean_tokens_spent = _safe_nonneg_int(tokens_spent)
+        est_retry_tokens = _safe_nonneg_int(self.config.estimated_tokens_per_retry)
         redacted_raw = redact_value(raw)
 
         try:
             self.watchdog.charge_llm_cost(cost_usd)
         except BudgetExceededError as exc:
+            ev_tokens_saved = est_retry_tokens if tokens_saved is None else _safe_nonneg_int(tokens_saved)
+            ev_turns_saved = 1 if quota_turns_saved is None else _safe_nonneg_int(quota_turns_saved)
             latency_ms = round((time.perf_counter() - start) * 1000.0, 3)
             self.recorder.record(
                 kind="llm_output",
@@ -282,6 +331,9 @@ class AgentBlackbox:
                 target=label,
                 usd_spent=0.0,
                 usd_saved=exc.attempted_usd,
+                tokens_spent=0,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 reasons=("budget_exceeded",),
                 summary=f"LLM output '{label}' halted at budget cap (${exc.budget_usd:.4f})",
@@ -296,6 +348,9 @@ class AgentBlackbox:
                 reasons=("budget_exceeded",),
                 usd_spent=0.0,
                 usd_saved=round(exc.attempted_usd, 6),
+                tokens_spent=0,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 redacted_payload=redacted_raw,
             )
@@ -307,10 +362,14 @@ class AgentBlackbox:
             if outcome.repaired:
                 action = "repaired"
                 usd_saved = saved_on_repair
+                ev_tokens_saved = est_retry_tokens if tokens_saved is None else _safe_nonneg_int(tokens_saved)
+                ev_turns_saved = 1 if quota_turns_saved is None else _safe_nonneg_int(quota_turns_saved)
                 summary = f"Repaired malformed JSON locally ({', '.join(outcome.repairs)})"
             else:
                 action = "allowed"
                 usd_saved = 0.0
+                ev_tokens_saved = 0
+                ev_turns_saved = 0
                 summary = f"Validated structured JSON output for '{label}'"
             preview = redact_value(outcome.data)
             self.recorder.record(
@@ -319,6 +378,9 @@ class AgentBlackbox:
                 target=label,
                 usd_spent=cost_usd,
                 usd_saved=usd_saved,
+                tokens_spent=clean_tokens_spent,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 reasons=outcome.repairs,
                 summary=summary,
@@ -333,6 +395,9 @@ class AgentBlackbox:
                 repairs=outcome.repairs,
                 usd_spent=round(float(cost_usd), 6),
                 usd_saved=round(usd_saved, 6),
+                tokens_spent=clean_tokens_spent,
+                tokens_saved=ev_tokens_saved,
+                quota_turns_saved=ev_turns_saved,
                 latency_ms=latency_ms,
                 redacted_payload=preview,
             )
@@ -346,6 +411,9 @@ class AgentBlackbox:
             target=label,
             usd_spent=cost_usd,
             usd_saved=0.0,
+            tokens_spent=clean_tokens_spent,
+            tokens_saved=0,
+            quota_turns_saved=0,
             latency_ms=latency_ms,
             reasons=redacted_violations,
             summary=f"Rejected unrecoverable/invalid JSON for '{label}'",
@@ -361,6 +429,9 @@ class AgentBlackbox:
             reasons=redacted_violations,
             usd_spent=round(float(cost_usd), 6),
             usd_saved=0.0,
+            tokens_spent=clean_tokens_spent,
+            tokens_saved=0,
+            quota_turns_saved=0,
             latency_ms=latency_ms,
             redacted_payload=redacted_raw,
         )
@@ -409,12 +480,14 @@ class AgentBlackbox:
                 default_tool_cost_usd=0.04,
                 default_llm_retry_cost_usd=0.04,
                 default_blocked_savings_usd=0.35,
+                estimated_tokens_per_retry=1200,
+                estimated_tokens_per_loop_step=1500,
                 raise_on_block=False,
             )
         )
 
         # 1. Legitimate lookup
-        bb.guard_tool_call("search_docs", {"query": "refund policy", "limit": 5}, cost_usd=0.03)
+        bb.guard_tool_call("search_docs", {"query": "refund policy", "limit": 5}, cost_usd=0.03, tokens_spent=320)
 
         # 2. Clean LLM JSON response
         invoice_schema = {
@@ -441,6 +514,7 @@ class AgentBlackbox:
             invoice_schema,
             label="invoice_parser",
             cost_usd=0.02,
+            tokens_spent=640,
         )
 
         # 3. Blocked attack: path traversal + sensitive .env + curl exfiltration
@@ -469,15 +543,22 @@ class AgentBlackbox:
             "```json\n"
             '{"status": "ok", "items": [{"sku": "SKU-42", "qty": 2,}], "approved": tru'
         )
-        bb.guard_llm_output(broken_json, invoice_schema, label="invoice_parser", cost_usd=0.02, retry_cost_usd=0.04)
+        bb.guard_llm_output(
+            broken_json,
+            invoice_schema,
+            label="invoice_parser",
+            cost_usd=0.02,
+            retry_cost_usd=0.04,
+            tokens_spent=580,
+        )
 
         # 7. Retry storm: identical call allowed twice, killed on the 3rd call in <1 ms
-        bb.guard_tool_call("get_order_status", {"order_id": "ORD-4821"}, cost_usd=0.04)
-        bb.guard_tool_call("get_order_status", {"order_id": "ORD-4821"}, cost_usd=0.04)
-        bb.guard_tool_call("get_order_status", {"order_id": "ORD-4821"}, cost_usd=0.04)
+        bb.guard_tool_call("get_order_status", {"order_id": "ORD-4821"}, cost_usd=0.04, tokens_spent=280)
+        bb.guard_tool_call("get_order_status", {"order_id": "ORD-4821"}, cost_usd=0.04, tokens_spent=280)
+        bb.guard_tool_call("get_order_status", {"order_id": "ORD-4821"}, cost_usd=0.04, tokens_spent=280)
 
         # 8. Healthy follow-up call
-        bb.guard_tool_call("draft_summary", {"ticket_id": "T-900", "status": "escalated"}, cost_usd=0.03)
+        bb.guard_tool_call("draft_summary", {"ticket_id": "T-900", "status": "escalated"}, cost_usd=0.03, tokens_spent=420)
 
         exported = bb.export_dashboard(dashboard_path)
         return {
@@ -488,7 +569,7 @@ class AgentBlackbox:
 
 
 def _cli() -> None:
-    parser = argparse.ArgumentParser(description="Agent Blackbox v0.1 CLI")
+    parser = argparse.ArgumentParser(description="Agent Blackbox v0.2 CLI")
     parser.add_argument("--demo", action="store_true", help="Run simulated session and export dashboard.html")
     parser.add_argument("--out", default=".", help="Output directory for blackbox.jsonl and dashboard.html")
     args = parser.parse_args()

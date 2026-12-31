@@ -1,4 +1,4 @@
-"""Unit and concurrency tests for Agent Blackbox v0.1."""
+"""Unit and concurrency tests for Agent Blackbox v0.2."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
+import agent_blackbox
 from agent_blackbox import (
     AgentBlackbox,
     BlackboxConfig,
@@ -378,6 +379,87 @@ class TestRecorderAndDashboard(unittest.TestCase):
             self.assertEqual(rec_fail.summary()["total_events"], 0)
             self.assertEqual(rec_fail.events(), [])
 
+    def test_recorder_tracks_tokens_quota_and_sanitizes_invalid_ints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "blackbox.jsonl"
+            html_path = Path(tmp) / "dashboard.html"
+            rec = SessionRecorder(log_path=log_path, session_id="tok-test")
+            rec.record(
+                kind="llm_output",
+                action="allowed",
+                target="chat",
+                usd_spent=0.02,
+                tokens_spent=1000,
+                tokens_saved=0,
+                quota_turns_saved=0,
+            )
+            rec.record(
+                kind="llm_output",
+                action="repaired",
+                target="parser",
+                usd_spent=0.02,
+                usd_saved=0.04,
+                tokens_spent=500,
+                tokens_saved=1500,
+                quota_turns_saved=1,
+            )
+            # bool, negative, float, string, None must safely sanitize to 0
+            rec.record(
+                kind="tool_call",
+                action="blocked",
+                target="bad_vals",
+                tokens_spent=True,  # type: ignore[arg-type]
+                tokens_saved=-999,
+                quota_turns_saved=2.5,  # type: ignore[arg-type]
+            )
+            rec.record(
+                kind="tool_call",
+                action="loop_killed",
+                target="bad_types",
+                tokens_spent="500",  # type: ignore[arg-type]
+                tokens_saved=True,  # type: ignore[arg-type]
+                quota_turns_saved=-1,
+            )
+            summary = rec.summary()
+            self.assertEqual(summary["tokens_spent"], 1500)
+            self.assertEqual(summary["tokens_saved"], 1500)
+            self.assertEqual(summary["quota_turns_saved"], 1)
+            self.assertAlmostEqual(summary["avoided_tokens_ratio"], 0.5, places=4)
+
+            rec.export_dashboard(html_path)
+            content = html_path.read_text(encoding="utf-8")
+            self.assertIn("USD Saved", content)
+            self.assertIn("Tokens / Quota Turns Saved", content)
+            self.assertIn("kpi-tokens-saved", content)
+            self.assertIn("kpi-quota-turns", content)
+            self.assertIn("chart-mode-tokens", content)
+            self.assertIn('"tokens_saved": 1500', content)
+            self.assertIn('"quota_turns_saved": 1', content)
+            self.assertIn("Content-Security-Policy", content)
+            self.assertIn("default-src 'none'", content)
+            sanitized = content.replace("http://www.w3.org/2000/svg", "")
+            self.assertNotIn("http://", sanitized)
+            self.assertNotIn("https://", sanitized)
+
+            # Failed write must not advance token or quota counters
+            bad_log_dir = Path(tmp) / "existing_dir"
+            bad_log_dir.mkdir()
+            rec_fail = SessionRecorder(log_path=bad_log_dir, session_id="tok-io-fail")
+            with self.assertRaises(OSError):
+                rec_fail.record(
+                    kind="tool_call",
+                    action="blocked",
+                    target="t",
+                    tokens_spent=100,
+                    tokens_saved=1200,
+                    quota_turns_saved=1,
+                )
+            fail_summary = rec_fail.summary()
+            self.assertEqual(fail_summary["tokens_spent"], 0)
+            self.assertEqual(fail_summary["tokens_saved"], 0)
+            self.assertEqual(fail_summary["quota_turns_saved"], 0)
+            self.assertEqual(fail_summary["avoided_tokens_ratio"], 0.0)
+
 
 class TestAgentBlackboxIntegration(unittest.TestCase):
     def test_raising_mode_raises_tool_blocked_error(self) -> None:
@@ -485,8 +567,108 @@ class TestAgentBlackboxIntegration(unittest.TestCase):
             self.assertGreaterEqual(summary["repaired_count"], 1)
             self.assertGreaterEqual(summary["loops_killed"], 1)
             self.assertGreater(summary["usd_saved"], summary["usd_spent"])
+            self.assertGreater(summary["tokens_spent"], 0)
+            self.assertGreater(summary["tokens_saved"], summary["tokens_spent"])
+            self.assertGreaterEqual(summary["quota_turns_saved"], 5)
+            self.assertGreater(summary["avoided_tokens_ratio"], 0.5)
             self.assertNotIn("sk-demo0123456789abcdef", log_path.read_text(encoding="utf-8"))
             self.assertNotIn("sk-demo0123456789abcdef", dash_path.read_text(encoding="utf-8"))
+
+    def test_version_and_token_quota_estimation_and_overrides(self) -> None:
+        self.assertEqual(agent_blackbox.__version__, "0.2.0")
+        bb = AgentBlackbox(
+            BlackboxConfig(
+                log_path=None,
+                max_budget_usd=0.08,
+                max_identical_calls=2,
+                estimated_tokens_per_retry=1100,
+                estimated_tokens_per_loop_step=1600,
+                raise_on_block=False,
+            )
+        )
+        # Blocked uses estimated_tokens_per_retry + 1 quota turn by default
+        v_blocked = bb.guard_tool_call("exec_shell", {"cmd": "rm -rf /"})
+        self.assertEqual(v_blocked.tokens_spent, 0)
+        self.assertEqual(v_blocked.tokens_saved, 1100)
+        self.assertEqual(v_blocked.quota_turns_saved, 1)
+
+        # Explicit override (including 0) and invalid value sanitization
+        v_override = bb.guard_tool_call("exec_shell", {"cmd": "rm -rf /"}, tokens_saved=450, quota_turns_saved=0)
+        self.assertEqual(v_override.tokens_saved, 450)
+        self.assertEqual(v_override.quota_turns_saved, 0)
+
+        v_sanitized = bb.guard_tool_call(
+            "exec_shell",
+            {"cmd": "rm -rf /"},
+            tokens_saved=-50,
+            quota_turns_saved=True,  # type: ignore[arg-type]
+        )
+        self.assertEqual(v_sanitized.tokens_saved, 0)
+        self.assertEqual(v_sanitized.quota_turns_saved, 0)
+
+        # Allowed tool tracks tokens_spent without saving tokens
+        v_ok = bb.guard_tool_call("search", {"q": "a"}, cost_usd=0.05, tokens_spent=300)
+        self.assertEqual(v_ok.tokens_spent, 300)
+        self.assertEqual(v_ok.tokens_saved, 0)
+        self.assertEqual(v_ok.quota_turns_saved, 0)
+
+        # Loop killed uses estimated_tokens_per_loop_step + 1 quota turn
+        v_loop = bb.guard_tool_call("search", {"q": "a"}, cost_usd=0.05, tokens_spent=300)
+        self.assertEqual(v_loop.action, "loop_killed")
+        self.assertEqual(v_loop.tokens_spent, 0)
+        self.assertEqual(v_loop.tokens_saved, 1600)
+        self.assertEqual(v_loop.quota_turns_saved, 1)
+
+        # Tool budget_exceeded uses estimated_tokens_per_loop_step + 1 quota turn
+        v_budget_tool = bb.guard_tool_call("search", {"q": "b"}, cost_usd=0.05, tokens_spent=200)
+        self.assertEqual(v_budget_tool.action, "budget_exceeded")
+        self.assertEqual(v_budget_tool.tokens_spent, 0)
+        self.assertEqual(v_budget_tool.tokens_saved, 1600)
+        self.assertEqual(v_budget_tool.quota_turns_saved, 1)
+
+        # LLM budget_exceeded uses estimated_tokens_per_retry + 1 quota turn
+        v_budget_llm = bb.guard_llm_output('{"ok": true}', cost_usd=0.05, tokens_spent=400)
+        self.assertEqual(v_budget_llm.action, "budget_exceeded")
+        self.assertEqual(v_budget_llm.tokens_spent, 0)
+        self.assertEqual(v_budget_llm.tokens_saved, 1100)
+        self.assertEqual(v_budget_llm.quota_turns_saved, 1)
+
+        # Repaired JSON uses estimated_tokens_per_retry + 1 quota turn and tracks tokens_spent
+        v_repaired = bb.guard_llm_output('{"ok": tru', cost_usd=0.0, tokens_spent=500)
+        self.assertEqual(v_repaired.action, "repaired")
+        self.assertEqual(v_repaired.tokens_spent, 500)
+        self.assertEqual(v_repaired.tokens_saved, 1100)
+        self.assertEqual(v_repaired.quota_turns_saved, 1)
+
+        # Failed LLM output tracks tokens_spent with 0 saved
+        v_failed = bb.guard_llm_output("not json", cost_usd=0.0, tokens_spent=200)
+        self.assertEqual(v_failed.action, "failed")
+        self.assertEqual(v_failed.tokens_spent, 200)
+        self.assertEqual(v_failed.tokens_saved, 0)
+        self.assertEqual(v_failed.quota_turns_saved, 0)
+
+        # Invalid negative/bool config defaults safely sanitize to 0
+        bb_bad_cfg = AgentBlackbox(
+            BlackboxConfig(
+                log_path=None,
+                estimated_tokens_per_retry=-100,
+                estimated_tokens_per_loop_step=True,  # type: ignore[arg-type]
+                raise_on_block=False,
+            )
+        )
+        v_bad_cfg = bb_bad_cfg.guard_tool_call("exec_shell", {"cmd": "rm -rf /"})
+        self.assertEqual(v_bad_cfg.tokens_saved, 0)
+        self.assertEqual(v_bad_cfg.quota_turns_saved, 1)
+
+        summary = bb.summary()
+        self.assertEqual(summary["tokens_spent"], 1000)
+        self.assertEqual(summary["tokens_saved"], 1100 + 450 + 0 + 1600 + 1600 + 1100 + 1100)
+        self.assertEqual(summary["quota_turns_saved"], 5)
+        self.assertAlmostEqual(
+            summary["avoided_tokens_ratio"],
+            round(6950 / (1000 + 6950), 4),
+            places=4,
+        )
 
     def test_no_secret_leak_in_schema_reasons_outcomes_or_inf_saved(self) -> None:
         secret = "sk-proj-0123456789abcdefXYZ"

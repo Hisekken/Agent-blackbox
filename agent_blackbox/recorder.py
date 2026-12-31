@@ -29,6 +29,12 @@ def _safe_usd(value: float) -> float:
     return 0.0 if rounded == 0.0 else rounded
 
 
+def _safe_nonneg_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
 def _sanitize_for_json(value: Any, *, max_depth: int = 32) -> Any:
     seen: set[int] = set()
 
@@ -161,11 +167,60 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     font-size: 0.78rem;
     color: var(--muted);
   }
+  .scoreboards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin: 20px 0 12px;
+  }
+  @media (max-width: 760px) {
+    .scoreboards { grid-template-columns: 1fr; }
+  }
+  .scoreboard {
+    background: linear-gradient(180deg, #141418 0%, var(--panel) 100%);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 18px;
+  }
+  .scoreboard-usd { border-top: 2px solid var(--amber); }
+  .scoreboard-tokens { border-top: 2px solid var(--green); }
+  .scoreboard-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .scoreboard-tag {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+  }
+  .scoreboard-main {
+    margin-top: 8px;
+    font-family: var(--font-mono);
+    font-size: 1.85rem;
+    font-weight: 700;
+    line-height: 1.1;
+  }
+  .scoreboard-sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .scoreboard-sub strong { color: var(--text); font-weight: 600; }
   .kpis {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
     gap: 12px;
-    margin: 20px 0;
+    margin: 0 0 20px;
   }
   .kpi {
     background: var(--panel);
@@ -334,11 +389,27 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
   }
   .legend {
     display: flex;
-    gap: 16px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
     font-family: var(--font-mono);
     font-size: 0.74rem;
     color: var(--muted);
     margin-top: 8px;
+  }
+  .legend-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+  .chart-toggle {
+    display: flex;
+    gap: 6px;
+  }
+  .chart-toggle button {
+    padding: 4px 10px;
+    font-size: 0.72rem;
   }
   .empty {
     color: var(--muted);
@@ -360,9 +431,33 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     <div class="meta">Offline Replay &middot; Zero External Requests</div>
   </header>
 
+  <section class="scoreboards" aria-label="Primary savings scoreboards">
+    <div class="scoreboard scoreboard-usd">
+      <div class="scoreboard-head">
+        <div class="kpi-label">USD Saved</div>
+        <span class="scoreboard-tag">Pay-as-you-go API</span>
+      </div>
+      <div class="scoreboard-main val-amber" id="kpi-saved">$0.0000</div>
+      <div class="scoreboard-sub">
+        <span>USD Spent: <strong id="kpi-spent">$0.0000</strong></span>
+        <span>Avoided Loss: <strong id="kpi-loss-ratio">0.0%</strong></span>
+      </div>
+    </div>
+    <div class="scoreboard scoreboard-tokens">
+      <div class="scoreboard-head">
+        <div class="kpi-label">Tokens / Quota Turns Saved</div>
+        <span class="scoreboard-tag">Monthly Plans (Est. Configurable)</span>
+      </div>
+      <div class="scoreboard-main val-green" id="kpi-tokens-saved">0 tok</div>
+      <div class="scoreboard-sub">
+        <span>Quota Turns Saved: <strong id="kpi-quota-turns">0</strong></span>
+        <span>Tokens Spent: <strong id="kpi-tokens-spent">0</strong></span>
+        <span>Avoided Tokens: <strong id="kpi-tokens-ratio">0.0%</strong></span>
+      </div>
+    </div>
+  </section>
+
   <section class="kpis">
-    <div class="kpi"><div class="kpi-label">USD Saved</div><div class="kpi-value val-amber" id="kpi-saved">$0.0000</div></div>
-    <div class="kpi"><div class="kpi-label">USD Spent</div><div class="kpi-value" id="kpi-spent">$0.0000</div></div>
     <div class="kpi"><div class="kpi-label">Blocked Attacks</div><div class="kpi-value val-red" id="kpi-blocked">0</div></div>
     <div class="kpi"><div class="kpi-label">JSON Repaired</div><div class="kpi-value val-amber" id="kpi-repaired">0</div></div>
     <div class="kpi"><div class="kpi-label">Loops Killed</div><div class="kpi-value val-red" id="kpi-loops">0</div></div>
@@ -385,11 +480,17 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     </div>
     <div class="filters" id="filter-bar"></div>
     <div class="chart-wrap">
-      <svg id="usd-chart" viewBox="0 0 1000 180" preserveAspectRatio="none" role="img" aria-label="Cumulative USD saved versus spent"></svg>
+      <svg id="usd-chart" viewBox="0 0 1000 180" preserveAspectRatio="none" role="img" aria-label="Cumulative saved versus spent"></svg>
     </div>
     <div class="legend">
-      <span class="val-amber">&#9632; Cumulative USD Saved</span>
-      <span class="val-red">&#9632; Cumulative USD Spent</span>
+      <div class="legend-items">
+        <span class="val-amber" id="legend-saved">&#9632; Cumulative USD Saved</span>
+        <span class="val-red" id="legend-spent">&#9632; Cumulative USD Spent</span>
+      </div>
+      <div class="chart-toggle" role="group" aria-label="Chart metric">
+        <button id="chart-mode-usd" type="button" class="active">USD</button>
+        <button id="chart-mode-tokens" type="button">Tokens</button>
+      </div>
     </div>
   </section>
 
@@ -427,6 +528,7 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
   ];
 
   let activeFilter = "all";
+  let chartMode = "usd";
   let cursor = events.length;
   let selectedSeq = events.length ? events[events.length - 1].seq : null;
   let timerId = null;
@@ -438,6 +540,10 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
   const btnPlay = document.getElementById("btn-play");
   const btnPrev = document.getElementById("btn-prev");
   const btnNext = document.getElementById("btn-next");
+  const btnModeUsd = document.getElementById("chart-mode-usd");
+  const btnModeTokens = document.getElementById("chart-mode-tokens");
+  const legendSaved = document.getElementById("legend-saved");
+  const legendSpent = document.getElementById("legend-spent");
   const speedSelect = document.getElementById("speed-select");
   const cursorLabel = document.getElementById("cursor-label");
   const filterBar = document.getElementById("filter-bar");
@@ -446,9 +552,27 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
   const inspectorJson = document.getElementById("inspector-json");
   const chartSvg = document.getElementById("usd-chart");
 
-  function fmtUsd(val) {
+  function safeNum(val) {
     const num = Number(val);
-    return "$" + (Number.isFinite(num) ? num : 0).toFixed(4);
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  }
+
+  function safeInt(val) {
+    return Math.round(safeNum(val));
+  }
+
+  function fmtUsd(val) {
+    return "$" + safeNum(val).toFixed(4);
+  }
+
+  function fmtInt(val) {
+    return safeInt(val).toLocaleString("en-US");
+  }
+
+  function fmtPct(savedVal, spentVal) {
+    const denom = savedVal + spentVal;
+    const pct = denom > 0 ? (savedVal / denom) * 100 : 0;
+    return pct.toFixed(1) + "%";
   }
 
   function clearEl(node) {
@@ -483,16 +607,28 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     const padX = 24;
     const padY = 20;
 
+    const isTokens = chartMode === "tokens";
+    btnModeUsd.className = isTokens ? "" : "active";
+    btnModeTokens.className = isTokens ? "active" : "";
+    legendSaved.textContent = isTokens ? "■ Cumulative Tokens Saved" : "■ Cumulative USD Saved";
+    legendSpent.textContent = isTokens ? "■ Cumulative Tokens Spent" : "■ Cumulative USD Spent";
+
     let cumSpent = 0;
     let cumSaved = 0;
     const points = [{ spent: 0, saved: 0 }];
     visible.forEach(function (ev) {
-      cumSpent += Number(ev.usd_spent || 0);
-      cumSaved += Number(ev.usd_saved || 0);
+      if (isTokens) {
+        cumSpent += safeInt(ev.tokens_spent);
+        cumSaved += safeInt(ev.tokens_saved);
+      } else {
+        cumSpent += safeNum(ev.usd_spent);
+        cumSaved += safeNum(ev.usd_saved);
+      }
       points.push({ spent: cumSpent, saved: cumSaved });
     });
 
-    const maxVal = Math.max(0.1, ...points.map(function (p) { return Math.max(p.spent, p.saved); }));
+    const floorVal = isTokens ? 100 : 0.1;
+    const maxVal = Math.max(floorVal, ...points.map(function (p) { return Math.max(p.spent, p.saved); }));
     const stepX = points.length > 1 ? (width - padX * 2) / (points.length - 1) : 0;
 
     for (let i = 0; i <= 3; i += 1) {
@@ -526,7 +662,7 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     const savedPath = document.createElementNS(ns, "path");
     savedPath.setAttribute("d", buildPath("saved"));
     savedPath.setAttribute("fill", "none");
-    savedPath.setAttribute("stroke", "#F59E0B");
+    savedPath.setAttribute("stroke", isTokens ? "#10B981" : "#F59E0B");
     savedPath.setAttribute("stroke-width", "3");
     chartSvg.appendChild(savedPath);
   }
@@ -537,8 +673,14 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
       inspectorJson.textContent = "{}";
       return;
     }
+    const tokSaved = safeInt(ev.tokens_saved);
+    const tokSpent = safeInt(ev.tokens_spent);
+    const turnsSaved = safeInt(ev.quota_turns_saved);
+    const tokSummary = tokSaved > 0 || turnsSaved > 0
+      ? "saved " + fmtInt(tokSaved) + " tok (" + fmtInt(turnsSaved) + "t)"
+      : "spent " + fmtInt(tokSpent) + " tok";
     inspectorMeta.textContent =
-      "#" + ev.seq + " · " + ev.action + " · " + ev.target + " · " + Number(ev.latency_ms || 0).toFixed(3) + " ms";
+      "#" + ev.seq + " · " + ev.action + " · " + ev.target + " · " + tokSummary + " · " + safeNum(ev.latency_ms).toFixed(3) + " ms";
     inspectorJson.textContent = JSON.stringify(ev, null, 2);
   }
 
@@ -546,13 +688,19 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     const visible = events.slice(0, cursor);
     let spent = 0;
     let saved = 0;
+    let tokensSpent = 0;
+    let tokensSaved = 0;
+    let quotaTurnsSaved = 0;
     let blocked = 0;
     let repaired = 0;
     let loops = 0;
 
     visible.forEach(function (ev) {
-      spent += Number(ev.usd_spent || 0);
-      saved += Number(ev.usd_saved || 0);
+      spent += safeNum(ev.usd_spent);
+      saved += safeNum(ev.usd_saved);
+      tokensSpent += safeInt(ev.tokens_spent);
+      tokensSaved += safeInt(ev.tokens_saved);
+      quotaTurnsSaved += safeInt(ev.quota_turns_saved);
       if (ev.action === "blocked") blocked += 1;
       if (ev.action === "repaired") repaired += 1;
       if (ev.action === "loop_killed") loops += 1;
@@ -560,6 +708,11 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
 
     document.getElementById("kpi-saved").textContent = fmtUsd(saved);
     document.getElementById("kpi-spent").textContent = fmtUsd(spent);
+    document.getElementById("kpi-loss-ratio").textContent = fmtPct(saved, spent);
+    document.getElementById("kpi-tokens-saved").textContent = fmtInt(tokensSaved) + " tok";
+    document.getElementById("kpi-quota-turns").textContent = fmtInt(quotaTurnsSaved);
+    document.getElementById("kpi-tokens-spent").textContent = fmtInt(tokensSpent);
+    document.getElementById("kpi-tokens-ratio").textContent = fmtPct(tokensSaved, tokensSpent);
     document.getElementById("kpi-blocked").textContent = String(blocked);
     document.getElementById("kpi-repaired").textContent = String(repaired);
     document.getElementById("kpi-loops").textContent = String(loops);
@@ -601,10 +754,25 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
       left.appendChild(document.createTextNode(" #" + ev.seq + " · " + String(ev.target || "")));
 
       const right = document.createElement("div");
-      const costText = Number(ev.usd_saved || 0) > 0
-        ? "saved " + fmtUsd(ev.usd_saved)
-        : "spent " + fmtUsd(ev.usd_spent);
-      right.textContent = costText + " · " + Number(ev.latency_ms || 0).toFixed(2) + " ms";
+      const usdSavedEv = safeNum(ev.usd_saved);
+      const usdSpentEv = safeNum(ev.usd_spent);
+      const tokSavedEv = safeInt(ev.tokens_saved);
+      const tokSpentEv = safeInt(ev.tokens_spent);
+      const turnsSavedEv = safeInt(ev.quota_turns_saved);
+      const parts = [];
+      if (usdSavedEv > 0) {
+        parts.push("saved " + fmtUsd(usdSavedEv));
+      } else {
+        parts.push("spent " + fmtUsd(usdSpentEv));
+      }
+      if (tokSavedEv > 0 || turnsSavedEv > 0) {
+        const turnTag = turnsSavedEv > 0 ? " (" + fmtInt(turnsSavedEv) + (turnsSavedEv === 1 ? " turn)" : " turns)") : "";
+        parts.push("+" + fmtInt(tokSavedEv) + " tok" + turnTag);
+      } else if (tokSpentEv > 0) {
+        parts.push(fmtInt(tokSpentEv) + " tok");
+      }
+      parts.push(safeNum(ev.latency_ms).toFixed(2) + " ms");
+      right.textContent = parts.join(" · ");
 
       top.appendChild(left);
       top.appendChild(right);
@@ -673,6 +841,16 @@ _DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     renderAll();
   });
 
+  btnModeUsd.addEventListener("click", function () {
+    chartMode = "usd";
+    renderChart(events.slice(0, cursor));
+  });
+
+  btnModeTokens.addEventListener("click", function () {
+    chartMode = "tokens";
+    renderChart(events.slice(0, cursor));
+  });
+
   renderFilters();
   renderAll();
 })();
@@ -727,6 +905,9 @@ class SessionRecorder:
         self._events: list[dict[str, Any]] = []
         self._usd_spent: float = 0.0
         self._usd_saved: float = 0.0
+        self._tokens_spent: int = 0
+        self._tokens_saved: int = 0
+        self._quota_turns_saved: int = 0
         self._allowed_count: int = 0
         self._blocked_count: int = 0
         self._repaired_count: int = 0
@@ -742,6 +923,9 @@ class SessionRecorder:
         target: str,
         usd_spent: float = 0.0,
         usd_saved: float = 0.0,
+        tokens_spent: int = 0,
+        tokens_saved: int = 0,
+        quota_turns_saved: int = 0,
         latency_ms: float = 0.0,
         reasons: tuple[str, ...] | list[str] = (),
         summary: str = "",
@@ -750,6 +934,9 @@ class SessionRecorder:
         """Append a redacted event atomically to memory and optional JSONL log."""
         clean_spent = _safe_usd(usd_spent)
         clean_saved = _safe_usd(usd_saved)
+        clean_tokens_spent = _safe_nonneg_int(tokens_spent)
+        clean_tokens_saved = _safe_nonneg_int(tokens_saved)
+        clean_quota_turns_saved = _safe_nonneg_int(quota_turns_saved)
         clean_latency = round(max(0.0, float(latency_ms)) if math.isfinite(latency_ms) else 0.0, 3)
         clean_target = redact_value(
             target,
@@ -784,6 +971,9 @@ class SessionRecorder:
                 "target": clean_target,
                 "usd_spent": clean_spent,
                 "usd_saved": clean_saved,
+                "tokens_spent": clean_tokens_spent,
+                "tokens_saved": clean_tokens_saved,
+                "quota_turns_saved": clean_quota_turns_saved,
                 "latency_ms": clean_latency,
                 "reasons": clean_reasons,
                 "summary": clean_summary,
@@ -799,6 +989,9 @@ class SessionRecorder:
             self._seq = next_seq
             self._usd_spent += clean_spent
             self._usd_saved += clean_saved
+            self._tokens_spent += clean_tokens_spent
+            self._tokens_saved += clean_tokens_saved
+            self._quota_turns_saved += clean_quota_turns_saved
             if action == "allowed":
                 self._allowed_count += 1
             elif action == "blocked":
@@ -830,6 +1023,10 @@ class SessionRecorder:
             saved = round(self._usd_saved, 6)
             denom = spent + saved
             ratio = round(saved / denom, 4) if denom > 0 else 0.0
+            tok_spent = self._tokens_spent
+            tok_saved = self._tokens_saved
+            tok_denom = tok_spent + tok_saved
+            tok_ratio = round(tok_saved / tok_denom, 4) if tok_denom > 0 else 0.0
             return {
                 "session_id": self.session_id,
                 "total_events": self._seq,
@@ -842,6 +1039,10 @@ class SessionRecorder:
                 "usd_spent": spent,
                 "usd_saved": saved,
                 "avoided_loss_ratio": ratio,
+                "tokens_spent": tok_spent,
+                "tokens_saved": tok_saved,
+                "quota_turns_saved": self._quota_turns_saved,
+                "avoided_tokens_ratio": tok_ratio,
             }
 
     def export_dashboard(
