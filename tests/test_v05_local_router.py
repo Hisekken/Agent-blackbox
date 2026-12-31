@@ -27,8 +27,8 @@ class TestLocalFirstRouter(unittest.TestCase):
             api_key="test-key-not-real",
         )
 
-    def test_version_is_0_5_0(self) -> None:
-        self.assertEqual(__version__, "0.5.0")
+    def test_version_is_0_6_0(self) -> None:
+        self.assertEqual(__version__, "0.6.0")
 
     def test_local_success_saves_cloud_cost(self) -> None:
         calls: list[str] = []

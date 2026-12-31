@@ -7,6 +7,7 @@ from .cinema_export import (
     render_cinema_mp4,
     synthesize_cinema_audio,
 )
+from .confidence_gate import ConfidenceGate, GateConfig, GateDecision
 from .core import AgentBlackbox, BlackboxConfig, TurnVerdict
 from .ddmin_reducer import DeltaDebugger, ReductionResult, reduce_lines, reduce_text
 from .firewall import ToolBlockedError
@@ -31,9 +32,12 @@ __all__ = [
     "CanarySpec",
     "CinemaEventPoint",
     "CinemaTimeline",
+    "ConfidenceGate",
     "DeltaDebugger",
     "DualBloom192B",
     "EndpointConfig",
+    "GateConfig",
+    "GateDecision",
     "LocalFirstRouter",
     "LoopDetectedError",
     "MemoryDecision",
@@ -54,4 +58,4 @@ __all__ = [
     "synthesize_cinema_audio",
 ]
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

@@ -13,11 +13,12 @@ Pure Python 3.10+ stdlib only — zero third-party dependencies.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
 import urllib.error
-import urllib.request
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -73,12 +74,29 @@ def _default_http_transport(
     headers: dict[str, str],
     timeout_s: float,
 ) -> dict[str, Any]:
-    """Stdlib-only JSON POST transport using urllib.request."""
+    """Stdlib-only JSON POST transport restricted strictly to http/https."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Unsupported or invalid endpoint URL scheme: {parsed.scheme!r}")
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    conn_cls = (
+        http.client.HTTPSConnection
+        if parsed.scheme == "https"
+        else http.client.HTTPConnection
+    )
+    conn = conn_cls(parsed.hostname, parsed.port, timeout=timeout_s)
+    try:
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
         raw = resp.read().decode("utf-8")
-    return json.loads(raw)
+        if resp.status >= 400:
+            raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+        return json.loads(raw)
+    finally:
+        conn.close()
 
 
 def _extract_content(response: dict[str, Any]) -> str:
