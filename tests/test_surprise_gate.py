@@ -258,6 +258,31 @@ class TestSurpriseGate(unittest.TestCase):
                 self.assertEqual(res["decision"], PASS_HEAVY)
                 self.assertEqual(res["reason"], "drift:latency_ms")
 
+    def test_detect_false_success_handles_5000_digit_integers(self) -> None:
+        huge_nonzero = "9" * 5000
+        huge_zero = "0" * 5000
+
+        for text in (
+            f"INFO summary: {huge_nonzero} skipped",
+            f"INFO summary: 2 skipped, {huge_zero} passed",
+            f"INFO summary: 2 skipped, passed={huge_zero}",
+        ):
+            res = SurpriseGate().evaluate(text)
+            self.assertEqual(res["decision"], PASS_HEAVY, msg=f"missed {text[:40]!r}")
+            self.assertEqual(res["reason"], "false_success:all_skipped")
+
+        for text in (
+            f"INFO summary: {huge_zero} skipped",
+            f"INFO summary: {huge_nonzero} skipped, {huge_nonzero} passed",
+            f"INFO summary: 2 skipped, passed={huge_nonzero}",
+        ):
+            res = SurpriseGate().evaluate(text)
+            self.assertEqual(
+                res["decision"],
+                SUPPRESS_ROUTINE,
+                msg=f"false escalation for {text[:40]!r}",
+            )
+
     def test_instance_isolation(self) -> None:
         first = SurpriseGate()
         second = SurpriseGate()

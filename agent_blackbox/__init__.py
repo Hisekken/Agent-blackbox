@@ -23,6 +23,7 @@ from .memory_shield import DualBloom192B, MemoryDecision, MemoryShield
 from .pipe_guard import PipeGuardResult, run_guarded_subprocess
 from .spinal_reflex import ReflexConfig, ReflexDecision, SpinalReflex
 from .surprise_gate import BLOCK_LOOP, PASS_HEAVY, SUPPRESS_ROUTINE, SurpriseGate
+from .surprise_gate_sessions import SurpriseGateSessionStore
 from .watchdog import BudgetExceededError, LoopDetectedError
 
 __all__ = [
@@ -54,6 +55,7 @@ __all__ = [
     "RouteResult",
     "SpinalReflex",
     "SurpriseGate",
+    "SurpriseGateSessionStore",
     "ToolBlockedError",
     "TurnVerdict",
     "build_cinema_timeline",
@@ -66,4 +68,4 @@ __all__ = [
     "synthesize_cinema_audio",
 ]
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

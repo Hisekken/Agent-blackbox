@@ -8,8 +8,8 @@ from agent_blackbox import ConfidenceGate, GateConfig, __version__
 
 
 class TestConfidenceGate(unittest.TestCase):
-    def test_version_is_0_6_0(self) -> None:
-        self.assertEqual(__version__, "0.6.0")
+    def test_version_is_0_7_0(self) -> None:
+        self.assertEqual(__version__, "0.7.0")
 
     def test_high_confidence_stays_fast_local_under_1ms(self) -> None:
         gate = ConfidenceGate()

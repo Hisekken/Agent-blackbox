@@ -80,6 +80,28 @@ bb.export_dashboard("dashboard.html")
 
 Set `raise_on_block=False` if you prefer `TurnVerdict(allowed=False, ...)` instead of `ToolBlockedError`, `LoopDetectedError`, or `BudgetExceededError`.
 
+## What's New in v0.7.0
+
+Two zero-dependency CPU modules add stateful tool-output attention filtering with full backward compatibility:
+
+1. **Structural Surprise Gate (`agent_blackbox/surprise_gate.py`)** — evaluates agent tool outputs and returns `PASS_HEAVY`, `SUPPRESS_ROUTINE`, or `BLOCK_LOOP` with token-savings estimates. Routine logs and normalized progress bars are suppressed; critical errors, tracked-state contradictions, numeric spikes, gradual drift, silent semantic changes (ports, paths, URLs, counts), false successes (including arbitrary-length integer counts without `int()` conversion limits), empty/invalid/truncated JSON, and anomalous lines escalate; repeated known failures are blocked as loops.
+2. **Bounded LRU Session Store (`agent_blackbox/surprise_gate_sessions.py`)** — `SurpriseGateSessionStore` manages thread-safe, isolated per-session `SurpriseGate` instances with bounded LRU eviction (`max_sessions=64` default, up to `1024`), strict input/batch limits (`max_text_chars=2_000_000`, `max_batch_items=500`, `max_batch_total_chars=20_000_000`), compact summaries for suppressed turns, optional text omission (`include_text=False`), stateful or stateless `evaluate_batch()`, `reset()`, and `stats()`.
+
+```python
+from agent_blackbox import SurpriseGate, SurpriseGateSessionStore
+
+gate = SurpriseGate()
+result = gate.evaluate("2026-06-01T12:00:01Z INFO status=ok latency_ms=12")
+print(result["decision"], result["tokens_saved"])
+
+store = SurpriseGateSessionStore(max_sessions=64)
+turn = store.evaluate(
+    "2026-06-01T12:00:02Z ERROR connection refused",
+    session_id="build-1",
+)
+print(turn["decision"], turn["escalate"], turn["reason"])
+```
+
 ## What's New in v0.4.0
 
 Two zero-dependency CPU modules build on top of v0.3.0 with full backward compatibility:
@@ -129,6 +151,8 @@ It writes `./demo_out/blackbox.jsonl` and `./demo_out/dashboard.html` showing bo
 | `agent_blackbox/mcp_canaries.py` | Sub-millisecond boot/reload healthcheck (`13` adversarial probes + `2` benign control guards) verifying enforcement & redaction |
 | `agent_blackbox/memory_shield.py` | Fixed 192-byte Dual-Bloom revocation filter (`96 B` active + `96 B` tombstone), poisoning/secret rejection, and source-trust gate |
 | `agent_blackbox/cinema_export.py` | Modular CPU cinema exporter: tension timeline, 48 kHz stdlib stereo audio with `0.50 s` surgical silence, and `1080x1080` MP4 renderer via `ffmpeg` |
+| `agent_blackbox/surprise_gate.py` | Stateful structural novelty filter (`PASS_HEAVY`, `SUPPRESS_ROUTINE`, `BLOCK_LOOP`) with semantic-slot, drift, false-success, JSON-issue, progress-bar, and loop checks |
+| `agent_blackbox/surprise_gate_sessions.py` | Thread-safe bounded LRU `SurpriseGateSessionStore` with per-session isolation, batch evaluation, input limits, compact summaries, `reset()`, and `stats()` |
 | `agent_blackbox/recorder.py` | Thread-safe JSONL recorder, USD + token/quota accounting, standalone XSS-safe offline HTML replay dashboard |
 | `agent_blackbox/core.py` | `AgentBlackbox` facade, `BlackboxConfig`, `TurnVerdict`, `--canaries`/`--demo`/`--cinema` CLI, and `demo()` runner |
 

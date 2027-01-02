@@ -327,12 +327,13 @@ def detect_false_success(content_lower: str) -> str | None:
             return reason
     if _FALSE_SKIPPED_RE.search(content_lower):
         return "all_skipped"
-    passed_vals = [int(x) for x in _PASSED_N_RE.findall(content_lower)]
-    passed_vals += [int(x) for x in _PASSED_KV_RE.findall(content_lower)]
-    skipped_vals = [int(x) for x in _SKIPPED_N_RE.findall(content_lower)]
-    if skipped_vals and max(skipped_vals) > 0 and (
-        not passed_vals or max(passed_vals) == 0
-    ):
+    passed_matches = _PASSED_N_RE.findall(content_lower) + _PASSED_KV_RE.findall(
+        content_lower
+    )
+    skipped_matches = _SKIPPED_N_RE.findall(content_lower)
+    has_nonzero_skipped = any(any(ch != "0" for ch in x) for x in skipped_matches)
+    has_nonzero_passed = any(any(ch != "0" for ch in x) for x in passed_matches)
+    if has_nonzero_skipped and not has_nonzero_passed:
         return "all_skipped"
     return None
 
