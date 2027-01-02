@@ -22,9 +22,13 @@ from .mcp_canaries import (
 from .memory_shield import DualBloom192B, MemoryDecision, MemoryShield
 from .pipe_guard import PipeGuardResult, run_guarded_subprocess
 from .spinal_reflex import ReflexConfig, ReflexDecision, SpinalReflex
+from .surprise_gate import BLOCK_LOOP, PASS_HEAVY, SUPPRESS_ROUTINE, SurpriseGate
 from .watchdog import BudgetExceededError, LoopDetectedError
 
 __all__ = [
+    "BLOCK_LOOP",
+    "PASS_HEAVY",
+    "SUPPRESS_ROUTINE",
     "AgentBlackbox",
     "BlackboxConfig",
     "BudgetExceededError",
@@ -49,6 +53,7 @@ __all__ = [
     "ReflexDecision",
     "RouteResult",
     "SpinalReflex",
+    "SurpriseGate",
     "ToolBlockedError",
     "TurnVerdict",
     "build_cinema_timeline",
